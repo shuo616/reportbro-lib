@@ -311,37 +311,63 @@ class TableRenderElement(DocElementBase):
     def is_empty(self):
         return len(self.bands) == 0
 
-    def add_band(self, band, row_index=-1):
+    def add_band(self, band, row_index=-1,cell_row_span_list=dict()):
         if band.rendering_complete or not band.always_print_on_same_page:
             band_height = band.get_render_bottom()
             background_color = band.style.background_color
             if band.band_type == BandType.content and not band.style.alternate_background_color.transparent and\
                     row_index % 2 == 1:
                 background_color = band.style.alternate_background_color
-
             self.bands.append(dict(
-                height=band_height, background_color=background_color,
+                height=band_height, background_color=background_color,id=band.id,cell_row_span_list=cell_row_span_list,
                 elements=list(band.get_render_elements()), cells=band.printed_cells))
             self.height += band_height
             self.render_bottom += band_height
 
+    # band['cell_row_span_list'] is a dict, key is cell index, value is rowspan - by Gang
     def render_pdf(self, container_offset_x, container_offset_y, pdf_doc):
         x = self.x + container_offset_x
         x1 = x
         x2 = x1 + self.width
         y = self.render_y + container_offset_y
         row_y = y
-        for band in self.bands:
+        rows_height = []
+        for band in self.bands: # 记录每行的高度
+            rows_height.append(band['height'])
+            # for idx,cell in enumerate(band['cells']):
+            #     str_idx = str(idx)
+            #     if str_idx in band['cell_row_span_list']:
+            #         print(cell.rowspan,band['cell_row_span_list'][str_idx],type(cell),cell.id)
+            #         cell.rowspan = band['cell_row_span_list'][str_idx]
+        
+        for row_idx,band in enumerate(self.bands):         
             background_color = band['background_color']
             if not background_color.transparent:
                 pdf_doc.set_fill_color(
                     background_color.r, background_color.g, background_color.b)
                 pdf_doc.rect(x, row_y, self.width, band['height'], style='F')
-
-            for element in band['elements']:
-                element.render_pdf(container_offset_x=x, container_offset_y=row_y, pdf_doc=pdf_doc)
+            cells = band['cells']
+            for idx,element in enumerate(band['elements']): # render elements text - by Gang
+                element_row_y = row_y
+                cell_spans = band['cell_row_span_list']
+                str_idx = str(idx)
+                if str_idx in cell_spans and cell_spans[str_idx] > 1:
+                    rowspan = cell_spans[str_idx]
+                    row_span_last_row_idx = row_idx + rowspan
+                    span_height = 0
+                    try:
+                        for row_span_row_idx in range(row_idx, row_span_last_row_idx):
+                            span_height += rows_height[row_span_row_idx]
+                    except:
+                        span_height += 0
+                    if element.style.vertical_alignment  == VerticalAlignment['middle']:
+                        element_row_y =element_row_y + span_height / 2 - element.height / 2
+                    elif element.style.vertical_alignment == VerticalAlignment['bottom']:
+                        element_row_y += span_height - element.height
+                element.render_pdf(container_offset_x=x, container_offset_y=element_row_y, pdf_doc=pdf_doc)
+                # element.render_pdf(container_offset_x=x, container_offset_y=row_y, pdf_doc=pdf_doc)
             row_y += band['height']
-
+        
         if not self.is_empty() and self.table.style.border != Border.none:
             pdf_doc.set_draw_color(
                 self.table.style.border_color.r, self.table.style.border_color.g, self.table.style.border_color.b)
@@ -359,9 +385,38 @@ class TableRenderElement(DocElementBase):
             pdf_doc.line(x1, y1, x2, y1)
             if self.table.style.border != Border.frame:
                 # draw lines between table rows
-                for band in self.bands[:-1]:
-                    y += band['height']
-                    pdf_doc.line(x1, y, x2, y)
+                use_cells = []                
+                x_start,y_start = x1, y
+                rows_bands = self.bands[:-1]
+                for row_idx,band in enumerate(rows_bands):
+                    x1_cell = x_start
+                    y_start += band['height']
+                    for col_idx,cell in enumerate(band['cells']):
+                        use_key = '{}-{}'.format(row_idx, col_idx)
+                        if use_key in use_cells: # 被rowspan的行，跳过
+                            x1_cell += cell.width
+                            continue
+                        str_idx = str(col_idx)
+                        cell_spans = band['cell_row_span_list']
+                        if str_idx in cell_spans and cell_spans[str_idx] > 1:
+                            rowspan = cell_spans[str_idx]
+                        # if cell.rowspan > 1: # rowspan>1，跳过,记录被rowspan的行号
+                            # print(type(cell),rowspan)
+                            for i in range(row_idx+1, row_idx+rowspan-1):
+                                use_key = '{}-{}'.format(i, col_idx)
+                                use_cells.append(use_key)
+                            x1_cell += cell.width
+                            continue
+                        
+                        x2_cell = x1_cell + cell.width - half_border_width * 2
+                        pdf_doc.line(x1_cell, y_start, x2_cell, y_start)
+                        x1_cell += cell.width
+
+                    # y += cell.height
+                # for band in self.bands[:-1]:
+                #     y += band['height']
+                #     pdf_doc.line(x1, y, x2, y)
+
             pdf_doc.line(x1, y2, x2, y2)
             if self.table.style.border == Border.grid:
                 # draw lines between table columns

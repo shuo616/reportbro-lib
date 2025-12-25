@@ -386,6 +386,7 @@ class TextElement(DocElement):
         self.spreadsheet_hide = bool(data.get('spreadsheet_hide'))
         self.spreadsheet_column = get_int_value(data, 'spreadsheet_column')
         self.spreadsheet_colspan = get_int_value(data, 'spreadsheet_colspan')
+        self.spreadsheet_rowspan = get_int_value(data, 'spreadsheet_rowspan')
         self.spreadsheet_add_empty_row = bool(data.get('spreadsheet_addEmptyRow'))
         if data.get('spreadsheet_type'):
             self.spreadsheet_type = SpreadsheetType[data.get('spreadsheet_type')]
@@ -698,8 +699,9 @@ class TextElement(DocElement):
                 if use_text_shaping:
                     raise ReportBroError(Error('errorMsgPlusVersionRequired', object_id=self.id, field='content'))
                 else:
-                    lines = pdf_doc.split_text(first_w=available_width, w=available_width, txt=content)
+                      lines = pdf_doc.split_text(first_w=available_width, w=available_width, txt=content)
             except UnicodeEncodeError:
+                print(content,'======',type(pdf_doc))
                 raise ReportBroError(
                     Error('errorMsgUnicodeEncodeError', object_id=self.id, field='content', context=self.content))
             for line in lines:
@@ -899,9 +901,11 @@ class TableTextElement(TextElement):
     def __init__(self, report, data, simple_array_param=None, simple_array_item_index=-1):
         TextElement.__init__(self, report, data)
         self.colspan = get_int_value(data, 'colspan') if data.get('colspan') else 1
+        self.rowspan = get_int_value(data, 'rowspan') if data.get('rowspan') else 1
         # overwrite spreadsheet colspan with table cell colspan (spreadsheet colspan
         # cannot be set separately in a table cell)
         self.spreadsheet_colspan = self.colspan
+        self.spreadsheet_rowspan = self.rowspan
         self.initial_width = self.width
         self.grow_weight = get_int_value(data, 'growWeight')
         # column can be hidden in case print_if condition is set in header and evaluates to False
@@ -911,7 +915,6 @@ class TableTextElement(TextElement):
         self.simple_array_param = simple_array_param
         self.simple_array_item_index = simple_array_item_index
         self.data = data  # needed in case cell is expanded by simple_array parameter
-
     def expand_simple_array(self, printed_cells, ctx):
         if self.content and not self.eval and Context.is_parameter_name(self.content):
             param_ref = ctx.get_parameter(Context.strip_parameter_name(self.content))
@@ -1099,7 +1102,6 @@ class TableElement(DocElement):
                         self.width += cell.width
                     table_width_initialized = True
             ctx.pop_context()
-
         self.init_group_rows(ctx=ctx)
 
         if only_verify:
@@ -1139,11 +1141,24 @@ class TableElement(DocElement):
         first_render_row_index = self.row_index
         first_content_row_index = self.content_row_index
         first_row_on_page = True
-        while self.row_index < self.row_count:
+        while self.row_index < self.row_count: # 准备数据 - by Gang
+            # cell_row_span_list remember the rowspan of each cell
             # push data context of current row so values of current row can be accessed
             ctx.push_context(self.row_parameters, self.rows[self.row_index], data_source=self.data_source_parameter)
             self.content_row_index = 0
-            for content_row in self.content_rows:
+            for row_idx,content_row in enumerate(self.content_rows):
+                cell_row_span_list = dict()
+                for cell_idx,cell in enumerate(content_row.cells):
+                    if cell.rowspan > 1:
+                        cell_row_span = cell.rowspan
+                        end_row_idx = row_idx + cell.rowspan
+                        for i in range(row_idx+1, end_row_idx):
+                            self.content_rows[i].prepare(ctx=ctx, row_index=self.row_index)
+                            if not self.content_rows[i].is_printed(ctx=ctx):
+                                # print(self.content_rows[i].id)
+                                cell_row_span -= 1
+                                # print(cell.rowspan)
+                        cell_row_span_list[str(cell_idx)] = cell_row_span
                 # in case we are on the first row of the page we have to check if the content row
                 # is visible (and not already displayed on previous page) or if it is a group content
                 # row which is repeated on every page
@@ -1169,7 +1184,7 @@ class TableElement(DocElement):
 
                         content_row.set_parameter_range(parameter=self.data_source_parameter, ctx=ctx, clear=True)
 
-                        render_element.add_band(content_row, row_index=self.row_index)
+                        render_element.add_band(content_row, row_index=self.row_index,cell_row_span_list=cell_row_span_list)
                         if not content_row.rendering_complete:
                             ctx.pop_context()
                             return render_element, False
@@ -1349,8 +1364,9 @@ class TableBandElement(object):
         self.printed_cells = []
 
         colspan_end_idx = 0
+        rowspan_end_idx = 0
         colspan_element = None
-        column_data = data.get('columnData')
+        column_data = data.get('columnData') # 画列
         assert isinstance(column_data, list)
         for idx, column in enumerate(column_data):
             assert isinstance(column, dict)
